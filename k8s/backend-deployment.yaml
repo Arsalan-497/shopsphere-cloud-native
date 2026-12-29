@@ -1,0 +1,23 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shopsphere-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: shopsphere-backend
+  template:
+    metadata:
+      labels:
+        app: shopsphere-backend
+    spec:
+      containers:
+        - name: backend
+          image: 486255624700.dkr.ecr.ap-southeast-2.amazonaws.com/shopsphere-backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5000
+          envFrom:
+            - secretRef:
+                name: shopsphere-db
