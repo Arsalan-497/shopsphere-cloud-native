@@ -1,0 +1,151 @@
+name: ShopSphere CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shopsphere-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-southeast-2
+  ECS_CLUSTER: shopsphere-cluster
+  BACKEND_ECR_REPOSITORY: shopsphere-backend
+  FRONTEND_ECR_REPOSITORY: shopsphere-frontend
+  BACKEND_TASK_FAMILY: shopsphere-backend-task
+  FRONTEND_TASK_FAMILY: shopsphere-frontend-task
+  BACKEND_CONTAINER_NAME: shopsphere-backend
+  FRONTEND_CONTAINER_NAME: shopsphere-frontend
+  BACKEND_ECS_SERVICE: shopsphere-backend-service
+  FRONTEND_ECS_SERVICE: shopsphere-frontend-service
+
+jobs:
+  deploy:
+    name: Build, push and deploy to ECS
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push backend image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          IMAGE="$REGISTRY/$BACKEND_ECR_REPOSITORY:$GITHUB_SHA"
+          docker build -t "$IMAGE" -t "$REGISTRY/$BACKEND_ECR_REPOSITORY:latest" ./backend
+          docker push "$IMAGE"
+          docker push "$REGISTRY/$BACKEND_ECR_REPOSITORY:latest"
+          echo "BACKEND_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Build and push frontend image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          IMAGE="$REGISTRY/$FRONTEND_ECR_REPOSITORY:$GITHUB_SHA"
+          docker build -t "$IMAGE" -t "$REGISTRY/$FRONTEND_ECR_REPOSITORY:latest" ./frontend
+          docker push "$IMAGE"
+          docker push "$REGISTRY/$FRONTEND_ECR_REPOSITORY:latest"
+          echo "FRONTEND_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Register new backend task definition
+        id: backend-task
+        run: |
+          set -euo pipefail
+          aws ecs describe-task-definition \
+            --task-definition "$BACKEND_TASK_FAMILY" \
+            --query taskDefinition --output json > /tmp/backend-task.json
+
+          jq -e --arg NAME "$BACKEND_CONTAINER_NAME" \
+            '.containerDefinitions[] | select(.name == $NAME)' \
+            /tmp/backend-task.json >/dev/null
+
+          jq --arg IMAGE "$BACKEND_IMAGE" --arg NAME "$BACKEND_CONTAINER_NAME" '
+            .containerDefinitions |= map(
+              if .name == $NAME then .image = $IMAGE else . end
+            )
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                  .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+          ' /tmp/backend-task.json > /tmp/backend-task-new.json
+
+          ARN=$(aws ecs register-task-definition \
+            --cli-input-json file:///tmp/backend-task-new.json \
+            --query 'taskDefinition.taskDefinitionArn' --output text)
+          echo "task_definition_arn=$ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Register new frontend task definition
+        id: frontend-task
+        run: |
+          set -euo pipefail
+          aws ecs describe-task-definition \
+            --task-definition "$FRONTEND_TASK_FAMILY" \
+            --query taskDefinition --output json > /tmp/frontend-task.json
+
+          jq -e --arg NAME "$FRONTEND_CONTAINER_NAME" \
+            '.containerDefinitions[] | select(.name == $NAME)' \
+            /tmp/frontend-task.json >/dev/null
+
+          jq --arg IMAGE "$FRONTEND_IMAGE" --arg NAME "$FRONTEND_CONTAINER_NAME" '
+            .containerDefinitions |= map(
+              if .name == $NAME then .image = $IMAGE else . end
+            )
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                  .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+          ' /tmp/frontend-task.json > /tmp/frontend-task-new.json
+
+          ARN=$(aws ecs register-task-definition \
+            --cli-input-json file:///tmp/frontend-task-new.json \
+            --query 'taskDefinition.taskDefinitionArn' --output text)
+          echo "task_definition_arn=$ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Update backend ECS service
+        run: |
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service "$BACKEND_ECS_SERVICE" \
+            --task-definition "${{ steps.backend-task.outputs.task_definition_arn }}"
+
+      - name: Update frontend ECS service
+        run: |
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service "$FRONTEND_ECS_SERVICE" \
+            --task-definition "${{ steps.frontend-task.outputs.task_definition_arn }}"
+
+      - name: Wait for both ECS services to become stable
+        run: |
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services "$BACKEND_ECS_SERVICE" "$FRONTEND_ECS_SERVICE"
+
+      - name: Deployment summary
+        run: |
+          echo "## ShopSphere deployment completed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Backend image: $BACKEND_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Frontend image: $FRONTEND_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ECS cluster: $ECS_CLUSTER" >> "$GITHUB_STEP_SUMMARY"
