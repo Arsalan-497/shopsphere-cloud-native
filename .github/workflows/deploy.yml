@@ -29,8 +29,38 @@ env:
   FRONTEND_ECS_SERVICE: shopsphere-frontend-service
 
 jobs:
+  validate:
+    name: Validate application and Docker builds
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate backend
+        working-directory: backend
+        run: |
+          npm install --no-audit --no-fund
+          node --check src/server.js
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Verify both Docker images build
+        run: |
+          docker build -t shopsphere-backend:ci ./backend
+          docker build -t shopsphere-frontend:ci ./frontend
+
   deploy:
     name: Build, push and deploy to ECS
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
