@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AWS_REGION: ap-southeast-2
+  AWS_REGION: ${{ vars.AWS_REGION }}
   ECS_CLUSTER: shopsphere-cluster
   BACKEND_ECR_REPOSITORY: shopsphere-backend
   FRONTEND_ECR_REPOSITORY: shopsphere-frontend
