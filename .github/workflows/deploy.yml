@@ -1,4 +1,4 @@
-name: ShopSphere CD
+name: ShopSphere CD_
 
 on:
   push:
